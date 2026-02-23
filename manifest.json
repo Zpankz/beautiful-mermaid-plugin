@@ -1,11 +1,10 @@
 {
-	"id": "sample-plugin",
-	"name": "Sample Plugin",
+	"id": "beautiful-mermaid-plugin",
+	"name": "Beautiful Mermaid",
 	"version": "1.0.0",
 	"minAppVersion": "0.15.0",
-	"description": "Demonstrates some of the capabilities of the Obsidian API.",
-	"author": "Obsidian",
-	"authorUrl": "https://obsidian.md",
-	"fundingUrl": "https://obsidian.md/pricing",
+	"description": "Render bmermaid blocks with beautiful-mermaid/mockdown and nested note, canvas, bases, and graph includes.",
+	"author": "Mikhail",
+	"authorUrl": "https://github.com/Zpankz",
 	"isDesktopOnly": false
 }

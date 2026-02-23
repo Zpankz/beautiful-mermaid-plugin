@@ -1,99 +1,182 @@
-import {App, Editor, MarkdownView, Modal, Notice, Plugin} from 'obsidian';
-import {DEFAULT_SETTINGS, MyPluginSettings, SampleSettingTab} from "./settings";
+import { MarkdownView, Notice, Plugin } from "obsidian";
+import {
+	BeautifulMermaidRenderer,
+	type MermaidFenceOptions,
+	type MermaidRenderConfig,
+} from "./renderer";
+import {
+	BeautifulMermaidSettingTab,
+	DEFAULT_SETTINGS,
+	type BeautifulMermaidSettings,
+} from "./settings";
 
-// Remember to rename these classes and interfaces!
+const BEAUTIFUL_MERMAID_FENCE = "bmermaid";
 
-export default class MyPlugin extends Plugin {
-	settings: MyPluginSettings;
+export default class BeautifulMermaidPlugin extends Plugin {
+	settings: BeautifulMermaidSettings;
+	private renderer: BeautifulMermaidRenderer;
+	private renderModeEnabled = false;
 
 	async onload() {
 		await this.loadSettings();
 
-		// This creates an icon in the left ribbon.
-		this.addRibbonIcon('dice', 'Sample', (evt: MouseEvent) => {
-			// Called when the user clicks the icon.
-			new Notice('This is a notice!');
-		});
+		this.renderer = new BeautifulMermaidRenderer(
+			this.app,
+			() => this.getRenderConfig()
+		);
 
-		// This adds a status bar item to the bottom of the app. Does not work on mobile apps.
-		const statusBarItemEl = this.addStatusBarItem();
-		statusBarItemEl.setText('Status bar text');
-
-		// This adds a simple command that can be triggered anywhere
-		this.addCommand({
-			id: 'open-modal-simple',
-			name: 'Open modal (simple)',
-			callback: () => {
-				new SampleModal(this.app).open();
-			}
-		});
-		// This adds an editor command that can perform some operation on the current editor instance
-		this.addCommand({
-			id: 'replace-selected',
-			name: 'Replace selected content',
-			editorCallback: (editor: Editor, view: MarkdownView) => {
-				editor.replaceSelection('Sample editor command');
-			}
-		});
-		// This adds a complex command that can check whether the current state of the app allows execution of the command
-		this.addCommand({
-			id: 'open-modal-complex',
-			name: 'Open modal (complex)',
-			checkCallback: (checking: boolean) => {
-				// Conditions to check
-				const markdownView = this.app.workspace.getActiveViewOfType(MarkdownView);
-				if (markdownView) {
-					// If checking is true, we're simply "checking" if the command can be run.
-					// If checking is false, then we want to actually perform the operation.
-					if (!checking) {
-						new SampleModal(this.app).open();
-					}
-
-					// This command will only show up in Command Palette when the check function returns true
-					return true;
+		this.registerMarkdownCodeBlockProcessor(
+			BEAUTIFUL_MERMAID_FENCE,
+			async (source, el, ctx) => {
+				if (!this.renderModeEnabled) {
+					renderRawCodeBlock(el, source);
+					return;
 				}
-				return false;
-			}
+
+				const fenceOptions = parseFenceOptions(source, ctx.getSectionInfo(el)?.text);
+				await this.renderer.render(source, el, fenceOptions, {
+					sourcePath: ctx.sourcePath,
+				});
+			},
+			1000
+		);
+
+		this.addCommand({
+			id: "toggle-render-active-note",
+			name: "Toggle rendered bmermaid diagrams",
+			callback: () => this.toggleRenderMode(),
 		});
 
-		// This adds a settings tab so the user can configure various aspects of the plugin
-		this.addSettingTab(new SampleSettingTab(this.app, this));
-
-		// If the plugin hooks up any global DOM events (on parts of the app that doesn't belong to this plugin)
-		// Using this function will automatically remove the event listener when this plugin is disabled.
-		this.registerDomEvent(document, 'click', (evt: MouseEvent) => {
-			new Notice("Click");
+		this.addCommand({
+			id: "refresh-beautiful-mermaid-diagrams",
+			name: "Refresh beautiful-mermaid diagrams",
+			callback: () => this.refreshOpenMarkdownPreviews(),
 		});
 
-		// When registering intervals, this function will automatically clear the interval when the plugin is disabled.
-		this.registerInterval(window.setInterval(() => console.log('setInterval'), 5 * 60 * 1000));
-
+		this.addSettingTab(new BeautifulMermaidSettingTab(this.app, this));
 	}
 
 	onunload() {
+		this.renderer?.dispose();
 	}
 
 	async loadSettings() {
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData() as Partial<MyPluginSettings>);
+		this.settings = Object.assign(
+			{},
+			DEFAULT_SETTINGS,
+			(await this.loadData()) as Partial<BeautifulMermaidSettings>
+		);
 	}
 
 	async saveSettings() {
 		await this.saveData(this.settings);
 	}
+
+	async onSettingsChanged() {
+		await this.saveSettings();
+		this.refreshOpenMarkdownPreviews();
+	}
+
+	private refreshOpenMarkdownPreviews() {
+		for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+			const view = leaf.view;
+			if (!(view instanceof MarkdownView)) {
+				continue;
+			}
+
+			view.previewMode.rerender(true);
+		}
+	}
+
+	private getRenderConfig(): MermaidRenderConfig {
+		return {
+			defaultTheme: this.settings.defaultTheme,
+			lightTheme: this.settings.lightTheme,
+			darkTheme: this.settings.darkTheme,
+			followObsidianTheme: this.settings.followObsidianTheme,
+			transparentBackground: this.settings.transparentBackground,
+			fontFamily: this.settings.fontFamily,
+			maxIncludeDepth: this.settings.maxIncludeDepth,
+			localGraphNeighborLimit: this.settings.localGraphNeighborLimit,
+		};
+	}
+
+	private toggleRenderMode() {
+		this.renderModeEnabled = !this.renderModeEnabled;
+		const stateText = this.renderModeEnabled ? "enabled" : "disabled";
+		new Notice(`bmermaid rendered diagram mode ${stateText}.`);
+
+		this.refreshOpenMarkdownPreviews();
+	}
 }
 
-class SampleModal extends Modal {
-	constructor(app: App) {
-		super(app);
+function parseFenceOptions(
+	source: string,
+	sectionText: string | undefined
+): MermaidFenceOptions {
+	const options: MermaidFenceOptions = {
+		output: "svg",
+		borderless: true,
+		renderer: "mermaid",
+	};
+
+	const args = extractFenceArgs(sectionText, source);
+	if (!args) {
+		return options;
 	}
 
-	onOpen() {
-		let {contentEl} = this;
-		contentEl.setText('Woah!');
+	for (const token of args.split(/\s+/).filter(Boolean)) {
+		if (token === "--ascii") {
+			options.output = "ascii";
+		} else if (token === "--svg") {
+			options.output = "svg";
+		} else if (token === "--mockdown") {
+			options.renderer = "mockdown";
+		} else if (token === "--mermaid") {
+			options.renderer = "mermaid";
+		} else if (token === "--border") {
+			options.borderless = false;
+		} else if (token === "--no-border" || token === "--blend") {
+			options.borderless = true;
+		} else if (token === "--with-border") {
+			options.borderless = false;
+		}
 	}
 
-	onClose() {
-		const {contentEl} = this;
-		contentEl.empty();
+	return options;
+}
+
+function extractFenceArgs(sourceText: string | undefined, source: string): string {
+	if (!sourceText) {
+		return "";
 	}
+
+	const fenceRegex = /```bmermaid([^\n]*)\n([\s\S]*?)```/gi;
+	const normalizedSource = source.trim();
+	let match: RegExpExecArray | null;
+	let firstArgs = "";
+
+	while ((match = fenceRegex.exec(sourceText)) !== null) {
+		const args = match[1]?.trim() ?? "";
+		const body = match[2]?.trim() ?? "";
+		if (!firstArgs) {
+			firstArgs = args;
+		}
+
+		if (body === normalizedSource) {
+			return args;
+		}
+	}
+
+	return firstArgs;
+}
+
+function renderRawCodeBlock(el: HTMLElement, source: string) {
+	el.empty();
+	el.addClass("beautiful-mermaid-plugin");
+	el.removeClass("beautiful-mermaid-plugin--borderless");
+
+	const contentEl = el.createDiv({ cls: "beautiful-mermaid-plugin__content" });
+	const pre = contentEl.createEl("pre", { cls: "beautiful-mermaid-plugin__raw" });
+	pre.createEl("code", { text: source, cls: "language-bmermaid" });
 }
